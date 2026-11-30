@@ -1,0 +1,77 @@
+name: Build Dashboard
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Source ref to build. Defaults to the triggering ref.
+        type: string
+      version:
+        description: Value for assets/version. Defaults to the checked-out commit SHA.
+        type: string
+      archive-name:
+        description: Name of the Dashboard ZIP artifact, if needed by a downstream job.
+        type: string
+      dashboard-ci:
+        description: Upload the built files for Dashboard CI.
+        type: boolean
+    outputs:
+      archive-name:
+        description: Name of the uploaded Dashboard ZIP artifact.
+        value: ${{ jobs.build.outputs.archive-name }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_VERSION: ${{ inputs.version }}
+      DASHBOARD_ARCHIVE: ${{ inputs.archive-name }}
+    outputs:
+      archive-name: ${{ inputs.archive-name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.13.0
+          cache: pnpm
+          cache-dependency-path: dashboard/pnpm-lock.yaml
+
+      - name: Build and stamp Dashboard
+        working-directory: dashboard
+        run: |
+          pnpm run i18n:check
+          pnpm install --frozen-lockfile
+          pnpm run build
+          version="${DASHBOARD_VERSION:-$(git rev-parse HEAD)}"
+          mkdir -p dist/assets
+          printf '%s\n' "$version" > dist/assets/version
+          if [[ -n "$DASHBOARD_ARCHIVE" ]]; then
+            zip -qr "$DASHBOARD_ARCHIVE" dist
+          fi
+
+      - name: Upload Dashboard ZIP
+        if: inputs.archive-name != ''
+        uses: actions/upload-artifact@v7
+        with:
+          if-no-files-found: error
+          archive: false
+          path: dashboard/${{ inputs.archive-name }}
+
+      - name: Upload Dashboard CI files
+        if: inputs.dashboard-ci
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-without-markdown
+          path: |
+            dashboard/dist
+            !dashboard/dist/**/*.md

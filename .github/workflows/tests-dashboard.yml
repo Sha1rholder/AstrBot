@@ -1,0 +1,46 @@
+name: Test and release Dashboard
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - README*.md
+      - changelogs/**
+      - dashboard/**
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-dashboard:
+    if: github.repository == 'AstrBotDevs/AstrBot' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'master'))
+    uses: ./.github/workflows/build-dashboard.yml
+    with:
+      archive-name: ${{ github.event_name == 'push' && 'dist.zip' || '' }}
+
+  publish-harbour:
+    needs: build-dashboard
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    env:
+      ASTRBOT_HARBOUR_TOKEN: ${{ secrets.ASTRBOT_HARBOUR_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-dashboard.outputs.archive-name }}
+          skip-decompress: true
+
+      - name: Create GitHub Release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: release-${{ github.sha }}
+          owner: AstrBotDevs
+          repo: astrbot-release-harbour
+          body: "Automated release from commit ${{ github.sha }}"
+          token: ${{ env.ASTRBOT_HARBOUR_TOKEN }}
+          artifacts: ${{ needs.build-dashboard.outputs.archive-name }}

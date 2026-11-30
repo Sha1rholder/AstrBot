@@ -1,0 +1,76 @@
+name: Build Docker image
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Source ref to build.
+        type: string
+        required: true
+      dashboard-archive:
+        description: Name of the Dashboard ZIP artifact from this run.
+        type: string
+        required: true
+      tag:
+        description: Versioned image tag.
+        type: string
+        required: true
+      alias:
+        description: Additional image tag, such as latest or nightly-latest.
+        type: string
+      require-ghcr:
+        description: Require GHCR credentials even if the token is unset.
+        type: boolean
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_ARCHIVE: ${{ inputs.dashboard-archive }}
+      DOCKER_HUB_USERNAME: ${{ secrets.DOCKER_HUB_USERNAME }}
+      DOCKER_HUB_PASSWORD: ${{ secrets.DOCKER_HUB_PASSWORD }}
+      GHCR_OWNER: astrbotdevs
+      GHCR_GITHUB_TOKEN: ${{ secrets.GHCR_GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.dashboard-archive }}
+          path: ${{ runner.temp }}/dashboard-artifact
+          skip-decompress: true
+
+      - name: Unpack Dashboard into package tree
+        run: |
+          rm -rf astrbot/dashboard/dist
+          unzip -q "$RUNNER_TEMP/dashboard-artifact/$DASHBOARD_ARCHIVE" -d astrbot/dashboard
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ env.DOCKER_HUB_USERNAME }}
+          password: ${{ env.DOCKER_HUB_PASSWORD }}
+      - uses: docker/login-action@v4
+        if: inputs.require-ghcr || env.GHCR_GITHUB_TOKEN != ''
+        id: ghcr
+        with:
+          registry: ghcr.io
+          username: ${{ env.GHCR_OWNER }}
+          password: ${{ env.GHCR_GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |-
+            ${{ env.DOCKER_HUB_USERNAME }}/astrbot:${{ inputs.tag }}
+            ${{ inputs.alias != '' && format('{0}/astrbot:{1}', env.DOCKER_HUB_USERNAME, inputs.alias) || '' }}
+            ${{ steps.ghcr.outcome == 'success' && format('ghcr.io/{0}/astrbot:{1}', env.GHCR_OWNER, inputs.tag) || '' }}
+            ${{ steps.ghcr.outcome == 'success' && inputs.alias != '' && format('ghcr.io/{0}/astrbot:{1}', env.GHCR_OWNER, inputs.alias) || '' }}

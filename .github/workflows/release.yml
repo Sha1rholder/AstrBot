@@ -1,259 +1,211 @@
 name: Release AstrBot
 
+permissions:
+  contents: read
+
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
+      target:
+        type: choice
+        options:
+          - all
+          - docker
+          - docs
+        default: all
       ref:
-        description: "Git ref to build (branch/tag/SHA)"
+        description: Git ref to build (branch/tag/SHA)
         required: false
-        default: "master"
+        default: master
       tag:
-        description: "Release tag to publish assets to (for example: v4.14.6)"
+        description: "Release tag to publish assets to (for example: v4.14.6)."
         required: false
-
-permissions:
-  contents: write
 
 jobs:
-  build-dashboard:
-    name: Build Dashboard
-    if: github.repository == 'AstrBotDevs/AstrBot'
-    runs-on: ubuntu-24.04
+  prepare-release:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
     env:
-      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      REQUESTED_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+      TARGET: ${{ inputs.target }}
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
+          ref: ${{ inputs.ref || github.sha }}
 
-      - name: Resolve tag
-        id: tag
-        shell: bash
+      - name: Resolve tag and commit
+        id: source
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="$(git describe --tags --abbrev=0)"
+          sha=$(git rev-parse HEAD)
+          if [[ "$TARGET" != docs ]]; then
+            tag="${REQUESTED_TAG:-$(git describe --tags --abbrev=0)}"
+            git check-ref-format "refs/tags/$tag"
+            if [[ "$TARGET" == docker ]]; then
+              sha=$(git rev-parse --verify "refs/tags/${tag}^{commit}")
+            fi
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
           fi
-          if [ -z "$tag" ]; then
-            echo "Failed to resolve tag." >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6.1.1
-        with:
-          version: 10.28.2
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24.13.0'
-          cache: "pnpm"
-          cache-dependency-path: dashboard/pnpm-lock.yaml
-
-      - name: Build dashboard dist
-        shell: bash
-        working-directory: dashboard
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm run build
-          echo "${{ steps.tag.outputs.tag }}" > dist/assets/version
-          zip -r "AstrBot-${{ steps.tag.outputs.tag }}-dashboard.zip" dist
-
-      - name: Build core package
-        shell: bash
-        run: |
-          git archive \
-            --format=zip \
-            --prefix="AstrBot-${{ steps.tag.outputs.tag }}/" \
-            --output="AstrBot-${{ steps.tag.outputs.tag }}-core.zip" \
-            HEAD
-
-      - name: Upload dashboard artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: Dashboard-${{ steps.tag.outputs.tag }}
-          if-no-files-found: error
-          path: dashboard/AstrBot-${{ steps.tag.outputs.tag }}-dashboard.zip
-
-      - name: Upload release packages to Cloudflare R2
-        if: ${{ env.R2_ACCOUNT_ID != '' && env.R2_ACCESS_KEY_ID != '' && env.R2_SECRET_ACCESS_KEY != '' }}
-        env:
-          R2_BUCKET_NAME: "astrbot"
-          DASHBOARD_LATEST_OBJECT_NAME: "astrbot-webui-latest.zip"
-          CORE_LATEST_OBJECT_NAME: "astrbot-core-latest.zip"
-          VERSION_TAG: ${{ steps.tag.outputs.tag }}
-        shell: bash
-        run: |
-          curl https://rclone.org/install.sh | sudo bash
-
-          mkdir -p ~/.config/rclone
-          cat <<EOF > ~/.config/rclone/rclone.conf
-          [r2]
-          type = s3
-          provider = Cloudflare
-          access_key_id = $R2_ACCESS_KEY_ID
-          secret_access_key = $R2_SECRET_ACCESS_KEY
-          endpoint = https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
-          EOF
-
-          cp "dashboard/AstrBot-${VERSION_TAG}-dashboard.zip" "dashboard/${DASHBOARD_LATEST_OBJECT_NAME}"
-          rclone copy "dashboard/${DASHBOARD_LATEST_OBJECT_NAME}" "r2:${R2_BUCKET_NAME}" --progress
-          cp "dashboard/AstrBot-${VERSION_TAG}-dashboard.zip" "dashboard/astrbot-webui-${VERSION_TAG}.zip"
-          rclone copy "dashboard/astrbot-webui-${VERSION_TAG}.zip" "r2:${R2_BUCKET_NAME}" --progress
-
-          cp "AstrBot-${VERSION_TAG}-core.zip" "${CORE_LATEST_OBJECT_NAME}"
-          rclone copy "${CORE_LATEST_OBJECT_NAME}" "r2:${R2_BUCKET_NAME}" --progress
-          cp "AstrBot-${VERSION_TAG}-core.zip" "astrbot-core-${VERSION_TAG}.zip"
-          rclone copy "astrbot-core-${VERSION_TAG}.zip" "r2:${R2_BUCKET_NAME}" --progress
-          rclone copyto "AstrBot-${VERSION_TAG}-core.zip" "r2:${R2_BUCKET_NAME}/astrbot-core/${VERSION_TAG}/source.zip" --progress
-          rclone copyto "AstrBot-${VERSION_TAG}-core.zip" "r2:${R2_BUCKET_NAME}/download/astrbot-core/${VERSION_TAG}/source.zip" --progress
+  build-dashboard:
+    needs: prepare-release
+    if: github.repository == 'AstrBotDevs/AstrBot' && inputs.target != 'docs'
+    uses: ./.github/workflows/build-dashboard.yml
+    with:
+      ref: ${{ needs.prepare-release.outputs.sha }}
+      version: ${{ needs.prepare-release.outputs.tag }}
+      archive-name: AstrBot-${{ needs.prepare-release.outputs.tag }}-dashboard.zip
 
   publish-release:
-    name: Publish GitHub Release
-    if: github.repository == 'AstrBotDevs/AstrBot'
-    runs-on: ubuntu-24.04
+    if: inputs.target != 'docker'
     needs:
+      - prepare-release
       - build-dashboard
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION_TAG: ${{ needs.prepare-release.outputs.tag }}
+      DASHBOARD_ARCHIVE: ${{ needs.build-dashboard.outputs.archive-name }}
+      RCLONE_CONFIG_R2_TYPE: s3
+      RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # automatically read by gh-cli
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.prepare-release.outputs.sha }}
+          persist-credentials: false
 
-      - name: Resolve tag
-        id: tag
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="$(git describe --tags --abbrev=0)"
-          fi
-          if [ -z "$tag" ]; then
-            echo "Failed to resolve tag." >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Download dashboard artifact
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: Dashboard-${{ steps.tag.outputs.tag }}
+          name: ${{ env.DASHBOARD_ARCHIVE }}
           path: release-assets
+          skip-decompress: true
 
-
-      - name: Resolve release notes
-        id: notes
-        shell: bash
+      - name: Upload release packages to Cloudflare R2
         run: |
-          note_file="changelogs/${{ steps.tag.outputs.tag }}.md"
-          if [ ! -f "$note_file" ]; then
-            note_file="$(mktemp)"
-            echo "Release ${{ steps.tag.outputs.tag }}" > "$note_file"
-          fi
-          echo "file=$note_file" >> "$GITHUB_OUTPUT"
+          curl -fsSL https://rclone.org/install.sh | sudo bash
 
-      - name: Ensure release exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="${{ steps.tag.outputs.tag }}"
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "$tag" --notes-file "${{ steps.notes.outputs.file }}"
-          fi
+          dashboard="release-assets/$DASHBOARD_ARCHIVE"
+          core="AstrBot-$VERSION_TAG-core.zip"
+          git archive --prefix="AstrBot-$VERSION_TAG/" --output="$core" HEAD
 
-      - name: Remove stale assets from release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
+          rclone copyto "$dashboard" r2:astrbot/astrbot-webui-latest.zip --progress
+          rclone copyto "$dashboard" "r2:astrbot/astrbot-webui-$VERSION_TAG.zip" --progress
+          rclone copyto "$core" r2:astrbot/astrbot-core-latest.zip --progress
+          rclone copyto "$core" "r2:astrbot/astrbot-core-$VERSION_TAG.zip" --progress
+          rclone copyto "$core" "r2:astrbot/astrbot-core/$VERSION_TAG/source.zip" --progress
+          rclone copyto "$core" "r2:astrbot/download/astrbot-core/$VERSION_TAG/source.zip" --progress
+
+      - name: Publish dashboard to GitHub Release
         run: |
-          tag="${{ steps.tag.outputs.tag }}"
-          while IFS= read -r asset; do
-            case "$asset" in
-              *.AppImage|*.dmg|*.zip|*.exe|*.blockmap)
-                gh release delete-asset "$tag" "$asset" -y || true
+          if assets=$(gh release view "$VERSION_TAG" --json assets --jq '.assets[].name'); then
+            while IFS= read -r asset; do
+              case "$asset" in
+              *.AppImage | *.dmg | *.zip | *.exe | *.blockmap)
+                gh release delete-asset "$VERSION_TAG" "$asset" -y || true
                 ;;
-            esac
-          done < <(gh release view "$tag" --json assets --jq '.assets[].name')
-
-      - name: Upload assets to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          tag="${{ steps.tag.outputs.tag }}"
-          gh release upload "$tag" release-assets/* --clobber
+              esac
+            done <<<"$assets"
+          else
+            notes=(--notes "Release $VERSION_TAG")
+            if [[ -f "changelogs/$VERSION_TAG.md" ]]; then
+              notes=(--notes-file "changelogs/$VERSION_TAG.md")
+            fi
+            gh release create "$VERSION_TAG" --target "$(git rev-parse HEAD)" --title "$VERSION_TAG" "${notes[@]}"
+          fi
+          gh release upload "$VERSION_TAG" "release-assets/$DASHBOARD_ARCHIVE" --clobber
 
   publish-pypi:
-    name: Publish PyPI
-    if: github.repository == 'AstrBotDevs/AstrBot'
-    runs-on: ubuntu-24.04
     needs:
+      - prepare-release
+      - build-dashboard
       - publish-release
+    runs-on: ubuntu-latest
+    env:
+      DASHBOARD_ARCHIVE: ${{ needs.build-dashboard.outputs.archive-name }}
+      UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.prepare-release.outputs.sha }}
 
-      - name: Resolve tag
-        id: tag
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            tag="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            tag="${{ inputs.tag }}"
-          else
-            tag="$(git describe --tags --abbrev=0)"
-          fi
-          if [ -z "$tag" ]; then
-            echo "Failed to resolve tag." >&2
-            exit 1
-          fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-      - name: Download dashboard artifact
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          name: Dashboard-${{ steps.tag.outputs.tag }}
+          name: ${{ env.DASHBOARD_ARCHIVE }}
           path: ${{ runner.temp }}/dashboard-artifact
+          skip-decompress: true
 
-      - name: Unpack dashboard dist into package tree
-        shell: bash
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: |
+          unzip -q "$RUNNER_TEMP/dashboard-artifact/$DASHBOARD_ARCHIVE" -d astrbot/dashboard
+          uv build
+          uv publish
+
+  build-release-image:
+    needs:
+      - prepare-release
+      - build-dashboard
+    uses: ./.github/workflows/build-docker-image.yml
+    with:
+      ref: ${{ needs.prepare-release.outputs.sha }}
+      dashboard-archive: ${{ needs.build-dashboard.outputs.archive-name }}
+      tag: ${{ needs.prepare-release.outputs.tag }}
+      alias: ${{ !contains(needs.prepare-release.outputs.tag, 'beta') && !contains(needs.prepare-release.outputs.tag, 'alpha') && 'latest' || '' }}
+    secrets: inherit
+
+  deploy-docs:
+    if: inputs.target != 'docker'
+    needs: prepare-release
+    runs-on: ubuntu-latest
+    env:
+      DOCS_HOST: ${{ secrets.HOST_NEKO }}
+      DOCS_USERNAME: ${{ secrets.USERNAME }}
+      DOCS_PASSWORD: ${{ secrets.PASSWORDNEKO }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare-release.outputs.sha }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.28.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.13.0
+          cache: pnpm
+          cache-dependency-path: docs/pnpm-lock.yaml
+
+      - name: Build docs
+        working-directory: docs
         run: |
-          mkdir -p astrbot/dashboard/dist
-          unzip -q "${RUNNER_TEMP}/dashboard-artifact/AstrBot-${{ steps.tag.outputs.tag }}-dashboard.zip" -d "${RUNNER_TEMP}/dashboard-artifact/unpacked"
-          cp -r "${RUNNER_TEMP}/dashboard-artifact/unpacked/dist/." astrbot/dashboard/dist/
+          pnpm install --frozen-lockfile
+          pnpm run docs:build
 
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.0
-
-      - name: Build package
-        shell: bash
-        # Dashboard assets are already in astrbot/dashboard/dist/;
-        # ASTRBOT_BUILD_DASHBOARD is intentionally unset so the hatch hook skips npm.
-        run: uv build
-
-      - name: Publish to PyPI
-        env:
-          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
-        shell: bash
-        run: uv publish
+      - uses: appleboy/scp-action@v1
+        with:
+          host: ${{ env.DOCS_HOST }}
+          username: ${{ env.DOCS_USERNAME }}
+          password: ${{ env.DOCS_PASSWORD }}
+          source: docs/.vitepress/dist/*
+          target: /tmp/
+      - uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ env.DOCS_HOST }}
+          username: ${{ env.DOCS_USERNAME }}
+          password: ${{ env.DOCS_PASSWORD }}
+          script: |
+            mkdir -p /root/docker_data/caddy/caddy_data/static_site/abv4/
+            rm -rf /root/docker_data/caddy/caddy_data/static_site/abv4/*
+            mv /tmp/docs/.vitepress/dist/* /root/docker_data/caddy/caddy_data/static_site/abv4/
+            rm -rf /tmp/docs/

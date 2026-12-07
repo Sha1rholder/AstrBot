@@ -21,6 +21,7 @@ from astrbot.core.db.po import Conversation
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.media_utils import (
     MediaResolver,
+    ResolvedMediaData,
     is_recoverable_image_error,
     resolve_image_ref_to_base64_data,
 )
@@ -83,7 +84,7 @@ class DecisionScoreQuestion:
 DecisionQuestion: TypeAlias = (
     DecisionChoiceQuestion | DecisionBooleanQuestion | DecisionScoreQuestion
 )
-DecisionState: TypeAlias = str | list[Any] | dict[str, Any]
+DecisionState: TypeAlias = str | list[Any] | dict[str, Any] | ResolvedMediaData
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,8 +321,11 @@ class ProviderRequest:
                 # reach providers and persisted history as portable data URIs.
                 if isinstance(dumped, dict) and dumped.get("type") == "image_url":
                     image_url = dumped.get("image_url")
-                    url = image_url.get("url") if isinstance(image_url, dict) else None
-                    if isinstance(url, str) and url:
+                    if (
+                        isinstance(image_url, dict)
+                        and isinstance(url := image_url.get("url"), str)
+                        and url
+                    ):
                         try:
                             resolved = await resolve_image_ref_to_base64_data(url)
                         except Exception as exc:

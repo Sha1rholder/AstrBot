@@ -32,6 +32,11 @@ should_reply = await self.context.decision.yes_no(
     threshold=0.7,
 )
 
+refund_probability = await self.context.decision.yes_probability(
+    question="Does this message request a refund?",
+    state=event.message_str,
+)
+
 strategy = await self.context.decision.choose(
     question="Which reply strategy should be used?",
     criteria={"short": "A brief reply", "detailed": "A detailed reply"},
@@ -40,9 +45,9 @@ strategy = await self.context.decision.choose(
 print(strategy.choice)
 ```
 
-`yes_no()` returns a `bool`: `True` when the affirmative probability meets `threshold`. `choose()` returns a `DecisionChoiceAnswer`; read `.choice` for the selected value.
+`yes_probability()` returns the affirmative probability from 0 to 1. `yes_no()` returns `True` when that probability meets or exceeds `threshold`. `choose()` returns a `DecisionChoiceAnswer` with the selected value in `.choice`.
 
-`state` supplies context as text, a list, or a dict. Calls use the current decision provider unless you pass `provider_id`.
+`state` accepts text, a list, a dict, or a prepared image (`ResolvedMediaData`) for models with image input. Calls use the current decision provider unless you pass `provider_id`.
 
 To answer multiple questions in one request, call `ask({name: question}, state=...)`. Answers use the same keys. Import these types from `astrbot.api.provider`:
 

@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import uuid
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, TypeGuard
 
 import httpx
 
 from astrbot import logger
+from astrbot.core.utils.media_utils import ResolvedMediaData
 from astrbot.core.utils.network_utils import log_connection_failure
 
 from ..entities import (
@@ -23,7 +25,7 @@ from ..entities import (
     DecisionState,
     ProviderType,
 )
-from ..provider import DecisionProvider
+from ..provider import DEFAULT_SYSTEM_ONE_MODEL, DecisionProvider
 from ..register import register_provider_adapter
 from .request_retry import retry_provider_request
 
@@ -37,6 +39,15 @@ def _summarize_response(value: Any) -> str:
     if len(summary) <= _RESPONSE_SUMMARY_CHARS:
         return summary
     return f"{summary[: _RESPONSE_SUMMARY_CHARS - 3]}..."
+
+
+def _is_probability(value: object) -> TypeGuard[int | float]:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and 0 <= value <= 1
+    )
 
 
 @register_provider_adapter(
@@ -64,7 +75,7 @@ class SystemOneDecisionProvider(DecisionProvider):
             if exact_endpoint or base_url.endswith("/systemone")
             else f"{base_url}/systemone"
         )
-        self.model = str(provider_config.get("model") or "jev-latest")
+        self.model = str(provider_config.get("model") or DEFAULT_SYSTEM_ONE_MODEL)
         self.api_key = provider_config.get("key", "")
         if not isinstance(self.api_key, str):
             raise ValueError("System One API key must be a string")
@@ -164,14 +175,34 @@ class SystemOneDecisionProvider(DecisionProvider):
                         )
                     payload_questions[head]["criteria"] = dict(question.criteria)
 
+        payload = {
+            "model": self.model,
+            "state": {} if state is None else state,
+            "questions": payload_questions,
+        }
+        headers = {}
+        if isinstance(state, ResolvedMediaData):
+            image_format = {"image/jpeg": "jpg", "image/png": "png"}.get(
+                state.mime_type
+            )
+            if not image_format:
+                raise ValueError("System One image decisions require a JPEG or PNG")
+            asset_id = uuid.uuid4().hex
+            payload["state"] = {"image": asset_id}
+            payload["assets"] = {
+                asset_id: {
+                    "type": "image",
+                    "format": image_format,
+                    "data_base64": state.base64_data,
+                }
+            }
+            headers["TypeSafe-Danger-Zone-Images"] = "true"
+
         async def _post() -> Any:
             response = await self.client.post(
                 self.base_url,
-                json={
-                    "model": self.model,
-                    "state": {} if state is None else state,
-                    "questions": payload_questions,
-                },
+                json=payload,
+                headers=headers,
             )
             response.raise_for_status()
             return response.json()
@@ -248,22 +279,14 @@ class SystemOneDecisionProvider(DecisionProvider):
                 expected_legend = {
                     str(index): level for index, level in enumerate(question.criteria)
                 }
-                valid_score = (
+                if not (
                     isinstance(score, (int, float))
                     and not isinstance(score, bool)
                     and math.isfinite(score)
                     and 0 <= score <= len(question.criteria) - 1
-                )
-                valid_probabilities = isinstance(probabilities, Mapping) and all(
-                    isinstance(value, (int, float))
-                    and not isinstance(value, bool)
-                    and math.isfinite(value)
-                    and 0 <= value <= 1
-                    for value in [confidence, *probabilities.values()]
-                )
-                if not (
-                    valid_score
-                    and valid_probabilities
+                    and isinstance(probabilities, Mapping)
+                    and _is_probability(confidence)
+                    and all(_is_probability(value) for value in probabilities.values())
                     and isinstance(legend, Mapping)
                     and dict(legend) == expected_legend
                     and set(probabilities) == set(expected_legend)
@@ -292,22 +315,11 @@ class SystemOneDecisionProvider(DecisionProvider):
                 choice = raw_answer.get("choice")
                 probabilities = raw_answer.get("probabilities")
                 confidence = raw_answer.get("confidence")
-                valid_numbers = isinstance(confidence, (int, float)) and not isinstance(
-                    confidence, bool
-                )
-                if isinstance(probabilities, Mapping) and valid_numbers:
-                    numbers = [*probabilities.values(), confidence]
-                    valid_numbers = all(
-                        isinstance(value, (int, float))
-                        and not isinstance(value, bool)
-                        and math.isfinite(value)
-                        and 0 <= value <= 1
-                        for value in numbers
-                    )
                 if not (
                     isinstance(choice, str)
                     and isinstance(probabilities, Mapping)
-                    and valid_numbers
+                    and _is_probability(confidence)
+                    and all(_is_probability(value) for value in probabilities.values())
                     and set(probabilities) == set(question.criteria)
                     and choice in question.criteria
                     and math.isclose(sum(probabilities.values()), 1.0)
@@ -334,12 +346,7 @@ class SystemOneDecisionProvider(DecisionProvider):
                 continue
 
             probability = raw_answer.get("noul")
-            if not (
-                isinstance(probability, (int, float))
-                and not isinstance(probability, bool)
-                and math.isfinite(probability)
-                and 0 <= probability <= 1
-            ):
+            if not _is_probability(probability):
                 summary = _summarize_response(raw_answer)
                 logger.warning(
                     f"[System One Decision] Invalid boolean answer for "

@@ -444,6 +444,18 @@ Maximum number of group chat messages retained for context injection. Default is
 
 Whether to automatically describe group chat images and inject the descriptions into context. Default is `false`. This only applies when group chat record injection is enabled. Use with caution as it can significantly increase API calls and token usage.
 
+#### `provider_ltm_settings.image_caption_decision`
+
+Under **Auto-understand Images**:
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `provider_id` | Empty | Select an enabled model with image input under **Decision Model Provider**. Leave empty to caption without checking. |
+| `prompt` | `Is it CSAM?` | The yes or no question asked about each image. |
+| `invert` | `false` | **Allow Positive Results** captions images with a positive probability above the threshold when on, and below it when off. |
+| `threshold` | `0.8` | **Minimum Positive Confidence** sets the threshold from 0 to 1. A higher threshold allows fewer images when **Allow Positive Results** is on. An exact match uses the placeholder. |
+| `placeholder` | `Image description withheld due to inappropriate content.` | Text recorded instead of a caption if the decision rejects the image or fails. The caption model is not called. |
+
 #### `provider_ltm_settings.active_reply`
 
 - `enable`: Whether to enable active replies. Default is `false`.

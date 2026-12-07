@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from astrbot import logger
+from astrbot.core.utils.media_utils import ResolvedMediaData
 
 from .entities import (
     DecisionAnswer,
@@ -60,6 +61,12 @@ class DecisionService:
         if not isinstance(provider, DecisionProvider):
             target = f" {provider_id}" if provider_id else ""
             raise DecisionError(f"Decision provider{target} is not configured")
+        if isinstance(
+            state, ResolvedMediaData
+        ) and not DecisionProvider.supports_image_input(provider.provider_config):
+            raise DecisionError(
+                "The selected decision model does not support image input"
+            )
         return await provider.ask(questions, state)
 
     async def choose(
@@ -129,6 +136,40 @@ class DecisionService:
             confidence=answer.confidence,
         )
 
+    async def yes_probability(
+        self,
+        question: str,
+        *,
+        state: DecisionState | None = None,
+        provider_id: str | None = None,
+    ) -> float:
+        """Get the probability that a statement is true.
+
+        Args:
+            question: The statement or yes/no question.
+            state: Context forwarded to the provider.
+            provider_id: Provider instance ID, or None to use the default decision provider.
+
+        Returns:
+            The affirmative probability, from 0 to 1.
+
+        Raises:
+            ValueError: The question is empty.
+            DecisionError: The provider is unavailable or returns an invalid answer.
+        """
+        question = question.strip()
+        if not question:
+            raise ValueError("question must not be empty")
+        answers = await self.ask(
+            {"answer": DecisionBooleanQuestion(question)},
+            state,
+            provider_id=provider_id,
+        )
+        answer = answers["answer"]
+        if not isinstance(answer, DecisionBooleanAnswer):
+            raise DecisionError("Decision provider returned no boolean answer")
+        return answer.probability
+
     async def yes_no(
         self,
         question: str,
@@ -155,23 +196,15 @@ class DecisionService:
             ValueError: The question or threshold is unusable.
             DecisionError: The provider fails and no ``default`` is provided.
         """
-        question = question.strip()
-        if not question:
-            raise ValueError("question must not be empty")
         if not 0 <= threshold <= 1:
             raise ValueError("threshold must be between 0 and 1")
         try:
-            answers = await self.ask(
-                {"answer": DecisionBooleanQuestion(question)},
-                state,
-                provider_id=provider_id,
+            probability = await self.yes_probability(
+                question, state=state, provider_id=provider_id
             )
-            answer = answers["answer"]
-            if not isinstance(answer, DecisionBooleanAnswer):
-                raise DecisionError("Decision provider returned no boolean answer")
         except DecisionError as exc:
             if default is None:
                 raise
             logger.warning(f"[Decision] yes_no failed; using default {default}: {exc}")
             return default
-        return answer.probability >= threshold
+        return probability >= threshold

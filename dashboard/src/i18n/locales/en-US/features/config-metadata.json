@@ -1273,6 +1273,28 @@
           "description": "Group Chat Image Caption Model",
           "hint": "Used to understand images injected from group chat records, configured separately from the default image caption model."
         },
+        "image_caption_decision": {
+          "provider_id": {
+            "description": "Image Caption Decision Model",
+            "hint": "Choose a decision model that accepts images. Leave empty to caption every image without a decision."
+          },
+          "invert": {
+            "description": "Allow Positive Results",
+            "hint": "When off, caption images with a positive probability below the threshold. When on, caption images with a positive probability above it."
+          },
+          "threshold": {
+            "description": "Minimum Positive Confidence",
+            "hint": "Threshold for the positive probability, from 0 to 1. When Allow Positive Results is on, a higher threshold allows fewer images. An exact match uses the placeholder."
+          },
+          "prompt": {
+            "description": "Decision Prompt",
+            "hint": "Ask the decision model a yes or no question about the image."
+          },
+          "placeholder": {
+            "description": "Rejected Caption Placeholder",
+            "hint": "Text used in group context when captioning is rejected or the decision cannot be made."
+          }
+        },
         "group_message_history_enable": {
           "description": "Persist Group Chat Messages",
           "hint": "Persist all group messages and allow the model to query them using tools."
